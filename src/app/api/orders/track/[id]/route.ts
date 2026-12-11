@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { sql } from '@/lib/db';
+import { supabase } from '@/lib/db';
 import { getCurrentUser } from '@/lib/auth';
 
 export async function GET(
@@ -15,32 +15,50 @@ export async function GET(
     const { id } = await params;
     const orderItemId = parseInt(id);
 
-    // Get order item details
-    const [orderItem] = await sql`
-      SELECT 
-        oi.*,
-        o.order_number,
-        o.user_name,
-        o.user_email,
-        o.shipping_address,
-        o.created_at as order_date
-      FROM order_items oi
-      JOIN orders o ON oi.order_id = o.id
-      WHERE oi.id = ${orderItemId} AND (o.user_id = ${user.id} OR oi.seller_id = ${user.id})
-    `;
+    // Get order item details with join data
+    const { data: orderItem, error: orderError } = await supabase
+      .from('order_items')
+      .select(`
+        *,
+        orders!inner (
+          order_number,
+          user_name,
+          user_email,
+          shipping_address,
+          created_at
+        )
+      `)
+      .eq('id', orderItemId)
+      .single();
 
-    if (!orderItem) {
+    if (orderError || !orderItem) {
       return NextResponse.json({ error: 'Order not found' }, { status: 404 });
     }
 
-    // Get status history
-    const history = await sql`
-      SELECT * FROM order_status_history 
-      WHERE order_item_id = ${orderItemId}
-      ORDER BY created_at DESC
-    `;
+    // Check authorization
+    const { data: orderCheck } = await supabase
+      .from('orders')
+      .select('user_id')
+      .eq('id', orderItem.order_id)
+      .single();
 
-    return NextResponse.json({ order: orderItem, history });
+    if (orderCheck?.user_id !== user.id && orderItem.seller_id !== user.id) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    // Get status history
+    const { data: history, error: historyError } = await supabase
+      .from('order_status_history')
+      .select('*')
+      .eq('order_item_id', orderItemId)
+      .order('created_at', { ascending: false });
+
+    if (historyError) throw historyError;
+
+    return NextResponse.json({ 
+      order: orderItem, 
+      history: history || [] 
+    });
 
   } catch (error) {
     console.error('Error tracking order:', error);

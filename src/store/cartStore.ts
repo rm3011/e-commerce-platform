@@ -1,3 +1,4 @@
+// store/cartStore.ts
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
@@ -8,6 +9,7 @@ export interface CartItem {
   quantity: number;
   image: string;
   category?: string;
+  stock?: number;
 }
 
 interface CartStore {
@@ -16,8 +18,9 @@ interface CartStore {
   removeItem: (id: number) => void;
   updateQuantity: (id: number, quantity: number) => void;
   clearCart: () => void;
-  getTotalItems: () => number;
   getSubtotal: () => number;
+  getItemCount: () => number;
+  getTotalItems: () => number; // Add this function
 }
 
 export const useCartStore = create<CartStore>()(
@@ -25,25 +28,35 @@ export const useCartStore = create<CartStore>()(
     (set, get) => ({
       items: [],
       
-      addItem: (item) => {
+      addItem: (newItem) => {
         const { items } = get();
-        const existingItem = items.find((i) => i.id === item.id);
+        const existingItem = items.find(item => item.id === newItem.id);
         
         if (existingItem) {
+          // Update quantity if item exists
           set({
-            items: items.map((i) =>
-              i.id === item.id
-                ? { ...i, quantity: i.quantity + item.quantity }
-                : i
-            ),
+            items: items.map(item =>
+              item.id === newItem.id
+                ? { ...item, quantity: item.quantity + newItem.quantity }
+                : item
+            )
           });
         } else {
-          set({ items: [...items, item] });
+          // Add new item
+          set({ items: [...items, newItem] });
+        }
+        
+        // Dispatch event for header to update
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('cartUpdated'));
         }
       },
       
       removeItem: (id) => {
-        set({ items: get().items.filter((i) => i.id !== id) });
+        set({ items: get().items.filter(item => item.id !== id) });
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('cartUpdated'));
+        }
       },
       
       updateQuantity: (id, quantity) => {
@@ -51,25 +64,39 @@ export const useCartStore = create<CartStore>()(
           get().removeItem(id);
           return;
         }
+        
         set({
-          items: get().items.map((i) =>
-            i.id === id ? { ...i, quantity } : i
-          ),
+          items: get().items.map(item =>
+            item.id === id ? { ...item, quantity } : item
+          )
         });
+        
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('cartUpdated'));
+        }
       },
       
-      clearCart: () => set({ items: [] }),
-      
-      getTotalItems: () => {
-        return get().items.reduce((total, item) => total + item.quantity, 0);
+      clearCart: () => {
+        set({ items: [] });
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('cartUpdated'));
+        }
       },
       
       getSubtotal: () => {
-        return get().items.reduce((total, item) => total + item.price * item.quantity, 0);
+        return get().items.reduce((total, item) => total + (item.price * item.quantity), 0);
       },
+      
+      getItemCount: () => {
+        return get().items.reduce((count, item) => count + item.quantity, 0);
+      },
+      
+      getTotalItems: () => {
+        return get().items.reduce((count, item) => count + item.quantity, 0);
+      }
     }),
     {
-      name: 'cart-storage',
+      name: 'cart-storage', // localStorage key
     }
   )
 );

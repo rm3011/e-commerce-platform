@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { sql } from '@/lib/db';
+import { supabase } from '@/lib/db';
 import { getCurrentUser } from '@/lib/auth';
 
 export async function PUT(
@@ -8,7 +8,7 @@ export async function PUT(
 ) {
   try {
     const user = await getCurrentUser();
-    if (!user || (user.role !== 'seller' && user.role !== 'admin')) {
+    if (!user || (user.role !== 'seller')) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
@@ -16,21 +16,28 @@ export async function PUT(
     const { status, trackingNumber, estimatedDelivery } = await request.json();
 
     // Update order item status
-    await sql`
-      UPDATE order_items 
-      SET 
-        status = ${status},
-        tracking_number = ${trackingNumber || null},
-        estimated_delivery = ${estimatedDelivery || null},
-        updated_at = CURRENT_TIMESTAMP
-      WHERE id = ${parseInt(id)}
-    `;
+    const { error: updateError } = await supabase
+      .from('order_items')
+      .update({
+        status: status,
+        tracking_number: trackingNumber || null,
+        estimated_delivery: estimatedDelivery || null,
+        updated_at: new Date()
+      })
+      .eq('id', parseInt(id));
+
+    if (updateError) throw updateError;
 
     // Add status history
-    await sql`
-      INSERT INTO order_status_history (order_item_id, status, note)
-      VALUES (${parseInt(id)}, ${status}, ${'Status updated by seller'})
-    `;
+    const { error: historyError } = await supabase
+      .from('order_status_history')
+      .insert({
+        order_item_id: parseInt(id),
+        status: status,
+        note: 'Status updated by seller'
+      });
+
+    if (historyError) throw historyError;
 
     return NextResponse.json({ success: true, message: 'Order status updated' });
 

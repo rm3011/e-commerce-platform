@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { sql } from '@/lib/db';
+import { supabase } from '@/lib/db';
 import { getCurrentUser } from '@/lib/auth';
 
 // Generate unique order number
@@ -30,25 +30,48 @@ export async function POST(request: NextRequest) {
     const orderNumber = generateOrderNumber();
 
     // Create order
-    const [order] = await sql`
-      INSERT INTO orders (order_number, user_id, user_name, user_email, total_amount, shipping_address, phone, notes)
-      VALUES (${orderNumber}, ${user.id}, ${user.name}, ${user.email}, ${totalAmount}, ${shippingAddress}, ${phone || null}, ${notes || null})
-      RETURNING *
-    `;
+    const { data: order, error: orderError } = await supabase
+      .from('orders')
+      .insert({
+        order_number: orderNumber,
+        user_id: user.id,
+        user_name: user.name,
+        user_email: user.email,
+        total_amount: totalAmount,
+        shipping_address: shippingAddress,
+        phone: phone || null,
+        notes: notes || null
+      })
+      .select()
+      .single();
+
+    if (orderError || !order) throw orderError;
 
     // Create order items - Get seller_id from the product
     for (const item of items) {
       // First, get the product's seller_id
-      const productResult = await sql`
-        SELECT seller_id FROM products WHERE id = ${item.id}
-      `;
+      const { data: product, error: productError } = await supabase
+        .from('products')
+        .select('seller_id')
+        .eq('id', item.id)
+        .single();
       
-      const sellerId = productResult.length > 0 ? productResult[0].seller_id : 1;
+      const sellerId = product?.seller_id || 1;
       
-      await sql`
-        INSERT INTO order_items (order_id, product_id, product_name, product_image, quantity, price, seller_id, status)
-        VALUES (${order.id}, ${item.id}, ${item.name}, ${item.image}, ${item.quantity}, ${item.price}, ${sellerId}, 'pending')
-      `;
+      const { error: itemError } = await supabase
+        .from('order_items')
+        .insert({
+          order_id: order.id,
+          product_id: item.id,
+          product_name: item.name,
+          product_image: item.image,
+          quantity: item.quantity,
+          price: item.price,
+          seller_id: sellerId,
+          status: 'pending'
+        });
+
+      if (itemError) throw itemError;
     }
 
     return NextResponse.json({ 
@@ -71,36 +94,37 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    const orders = await sql`
-      SELECT o.*, 
-        COALESCE(
-          json_agg(
-            json_build_object(
-              'id', oi.id,
-              'product_id', oi.product_id,
-              'product_name', oi.product_name,
-              'product_image', oi.product_image,
-              'quantity', oi.quantity,
-              'price', oi.price,
-              'status', oi.status,
-              'tracking_number', oi.tracking_number,
-              'estimated_delivery', oi.estimated_delivery
-            ) ORDER BY oi.id
-          ) FILTER (WHERE oi.id IS NOT NULL), '[]'
-        ) as items
-      FROM orders o
-      LEFT JOIN order_items oi ON o.id = oi.order_id
-      WHERE o.user_id = ${user.id}
-      GROUP BY o.id
-      ORDER BY o.created_at DESC
-    `;
+    // Get orders
+    const { data: orders, error: ordersError } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('user_id', user.id)
+      .order('created_at', { ascending: false });
 
-    // Always return an array, even if empty
-    return NextResponse.json(orders || []);
+    if (ordersError) throw ordersError;
+
+    // Get order items for each order
+    const ordersWithItems = await Promise.all(
+      (orders || []).map(async (order) => {
+        const { data: items, error: itemsError } = await supabase
+          .from('order_items')
+          .select('*')
+          .eq('order_id', order.id)
+          .order('id', { ascending: true });
+
+        if (itemsError) throw itemsError;
+
+        return {
+          ...order,
+          items: items || []
+        };
+      })
+    );
+
+    return NextResponse.json(ordersWithItems || []);
 
   } catch (error) {
     console.error('Error fetching orders:', error);
-    // Return empty array instead of error to prevent JSON parsing issues
     return NextResponse.json([]);
   }
 }

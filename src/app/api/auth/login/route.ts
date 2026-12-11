@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
-import { sql } from '@/lib/db';
+import { supabase } from '@/lib/db';
 import { signToken } from '@/lib/auth';
 
 export async function POST(request: NextRequest) {
@@ -15,10 +15,13 @@ export async function POST(request: NextRequest) {
     }
     
     // Find user
-    const users = await sql`SELECT * FROM users WHERE email = ${email}`;
-    const user = users[0];
+    const { data: user, error } = await supabase
+      .from('users')
+      .select('*')
+      .eq('email', email)
+      .single();
     
-    if (!user) {
+    if (error || !user) {
       return NextResponse.json(
         { error: 'Invalid credentials' },
         { status: 401 }

@@ -63,6 +63,9 @@ export default function SellerDashboard() {
   const [imageUrls, setImageUrls] = useState<string[]>([]);
   const [imageInput, setImageInput] = useState('');
   const [activeTab, setActiveTab] = useState<'products' | 'orders'>('products');
+  const [submitLoading, setSubmitLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
   
   const [formData, setFormData] = useState({
     name: '',
@@ -77,10 +80,15 @@ export default function SellerDashboard() {
   const fetchProducts = useCallback(async () => {
     try {
       const res = await fetch('/api/products');
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.error || 'Failed to fetch products');
+      }
       const data = await res.json();
-      setProducts(data);
+      setProducts(Array.isArray(data) ? data : []);
     } catch (error) {
       console.error('Error fetching products:', error);
+      setError(error instanceof Error ? error.message : 'Failed to load products');
     } finally {
       setLoading(false);
     }
@@ -88,12 +96,18 @@ export default function SellerDashboard() {
 
   const fetchOrders = useCallback(async () => {
     setOrdersLoading(true);
+    setError(null);
     try {
       const res = await fetch('/api/seller/orders');
+      if (!res.ok) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.error || 'Failed to fetch orders');
+      }
       const data = await res.json();
-      setOrders(data);
+      setOrders(Array.isArray(data) ? data : []);
     } catch (error) {
       console.error('Error fetching orders:', error);
+      setError(error instanceof Error ? error.message : 'Failed to load orders');
     } finally {
       setOrdersLoading(false);
     }
@@ -106,7 +120,6 @@ export default function SellerDashboard() {
     }
     
     if (user && (user.role === 'seller' || user.role === 'admin')) {
-      //eslint-disable-next-line 
       fetchProducts();
       fetchOrders();
     }
@@ -114,27 +127,45 @@ export default function SellerDashboard() {
 
   const updateOrderStatus = async (orderId: number, status: string, trackingNumber?: string, estimatedDelivery?: string) => {
     try {
+      setError(null);
       const res = await fetch(`/api/orders/${orderId}/status`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status, trackingNumber, estimatedDelivery }),
       });
+      
+      let responseData = null;
+      try {
+        const text = await res.text();
+        if (text && text.trim()) {
+          responseData = JSON.parse(text);
+        }
+      } catch (e) {
+        // Ignore parse errors
+      }
+      
       if (res.ok) {
         await fetchOrders();
-        alert('Order status updated successfully!');
+        setSuccess('Order status updated successfully!');
+        setTimeout(() => setSuccess(null), 3000);
       } else {
-        alert('Failed to update order');
+        throw new Error(responseData?.error || 'Failed to update order');
       }
     } catch (error) {
       console.error('Error updating order:', error);
-      alert('Failed to update order');
+      setError(error instanceof Error ? error.message : 'Failed to update order');
+      setTimeout(() => setError(null), 3000);
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSubmitLoading(true);
+    setError(null);
+    setSuccess(null);
     
     const productData = {
+      id: editingProduct?.id,
       name: formData.name,
       description: formData.description,
       price: parseFloat(formData.price),
@@ -155,17 +186,39 @@ export default function SellerDashboard() {
         body: JSON.stringify(productData),
       });
       
-      if (res.ok) {
-        await fetchProducts();
-        resetForm();
-        alert(editingProduct ? 'Product updated!' : 'Product added!');
-      } else {
-        const error = await res.json();
-        alert(error.error || 'Failed to save product');
+      let responseData = null;
+      let parseError = null;
+      
+      try {
+        const text = await res.text();
+        if (text && text.trim()) {
+          responseData = JSON.parse(text);
+        } else if (res.ok) {
+          // Empty response but successful
+          responseData = { success: true };
+        } else {
+          throw new Error('Empty response from server');
+        }
+      } catch (parseErr) {
+        parseError = parseErr;
+        console.error('JSON parse error:', parseErr);
       }
+      
+      if (!res.ok) {
+        const errorMsg = responseData?.error || parseError?.message || `Failed to save product (${res.status})`;
+        throw new Error(errorMsg);
+      }
+      
+      await fetchProducts();
+      resetForm();
+      setSuccess(editingProduct ? 'Product updated successfully!' : 'Product added successfully!');
+      setTimeout(() => setSuccess(null), 3000);
     } catch (error) {
       console.error('Error saving product:', error);
-      alert('Failed to save product');
+      setError(error instanceof Error ? error.message : 'Failed to save product');
+      setTimeout(() => setError(null), 3000);
+    } finally {
+      setSubmitLoading(false);
     }
   };
 
@@ -173,16 +226,30 @@ export default function SellerDashboard() {
     if (!confirm('Are you sure you want to delete this product?')) return;
     
     try {
+      setError(null);
       const res = await fetch(`/api/products/${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        await fetchProducts();
-        alert('Product deleted!');
-      } else {
-        alert('Failed to delete product');
+      
+      let responseData = null;
+      try {
+        const text = await res.text();
+        if (text && text.trim()) {
+          responseData = JSON.parse(text);
+        }
+      } catch (e) {
+        // Ignore parse errors for delete
       }
+      
+      if (!res.ok) {
+        throw new Error(responseData?.error || 'Failed to delete product');
+      }
+      
+      await fetchProducts();
+      setSuccess('Product deleted successfully!');
+      setTimeout(() => setSuccess(null), 3000);
     } catch (error) {
       console.error('Error deleting product:', error);
-      alert('Failed to delete product');
+      setError(error instanceof Error ? error.message : 'Failed to delete product');
+      setTimeout(() => setError(null), 3000);
     }
   };
 
@@ -200,6 +267,8 @@ export default function SellerDashboard() {
     });
     setImageUrls([]);
     setImageInput('');
+    setError(null);
+    setSuccess(null);
   };
 
   const editProduct = (product: Product) => {
@@ -218,8 +287,8 @@ export default function SellerDashboard() {
   };
 
   const addImage = () => {
-    if (imageInput && !imageUrls.includes(imageInput)) {
-      setImageUrls([...imageUrls, imageInput]);
+    if (imageInput && imageInput.trim() && !imageUrls.includes(imageInput.trim())) {
+      setImageUrls([...imageUrls, imageInput.trim()]);
       setImageInput('');
     }
   };
@@ -268,9 +337,22 @@ export default function SellerDashboard() {
 
   return (
     <div className="min-h-screen bg-gradient-to-b from-cream-50 to-white">
-      <Hero />
       
       <div className="container mx-auto px-4 py-8 sm:py-12">
+        {/* Error Alert */}
+        {error && (
+          <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-2xl">
+            <p className="text-red-700 text-sm">{error}</p>
+          </div>
+        )}
+
+        {/* Success Alert */}
+        {success && (
+          <div className="mb-6 p-4 bg-green-50 border border-green-200 rounded-2xl">
+            <p className="text-green-700 text-sm">{success}</p>
+          </div>
+        )}
+
         {/* Stats Overview */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6 mb-8">
           <div className="bg-white rounded-2xl p-5 shadow-sm border border-cream-200">
@@ -423,7 +505,7 @@ export default function SellerDashboard() {
                       <p className="text-xs text-cream-700 mb-2">{product.category}</p>
                       <div className="flex items-center gap-2 mb-3">
                         <span className="text-lg font-bold text-raspberry-600">₹{product.price.toLocaleString('en-IN')}</span>
-                        {product.original_price && (
+                        {product.original_price && product.original_price > 0 && (
                           <span className="text-xs text-cream-500 line-through">₹{product.original_price.toLocaleString('en-IN')}</span>
                         )}
                       </div>
@@ -555,7 +637,7 @@ export default function SellerDashboard() {
                             <input
                               type="text"
                               placeholder="Enter tracking number"
-                              defaultValue={order.tracking_number}
+                              defaultValue={order.tracking_number || ''}
                               onBlur={(e) => updateOrderStatus(order.id, order.status, e.target.value, order.estimated_delivery)}
                               className="w-full max-w-md px-3 py-1.5 text-sm border border-cream-200 rounded-lg focus:outline-none focus:border-raspberry-300"
                             />
@@ -714,9 +796,10 @@ export default function SellerDashboard() {
                 <div className="sticky bottom-0 bg-white pt-4 border-t border-cream-200">
                   <button
                     type="submit"
-                    className="w-full py-3 bg-gradient-to-r from-raspberry-600 to-raspberry-700 text-white rounded-full font-medium hover:shadow-lg hover:scale-[1.02] transition-all duration-300"
+                    disabled={submitLoading}
+                    className="w-full py-3 bg-gradient-to-r from-raspberry-600 to-raspberry-700 text-white rounded-full font-medium hover:shadow-lg hover:scale-[1.02] transition-all duration-300 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
-                    {editingProduct ? 'Update Product' : 'Add Product'}
+                    {submitLoading ? 'Saving...' : (editingProduct ? 'Update Product' : 'Add Product')}
                   </button>
                 </div>
               </form>

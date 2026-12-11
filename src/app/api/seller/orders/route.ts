@@ -1,23 +1,6 @@
 import { NextResponse } from 'next/server';
-import { sql } from '@/lib/db';
+import { supabase } from '@/lib/db';
 import { getCurrentUser } from '@/lib/auth';
-
-interface OrderItem {
-  id: number;
-  order_number: string;
-  product_name: string;
-  product_images: string[];
-  quantity: number;
-  price: number;
-  status: string;
-  tracking_number: string | null;
-  estimated_delivery: string | null;
-  user_name: string;
-  user_email: string;
-  shipping_address: string;
-  phone: string | null;
-  order_date: Date;
-}
 
 export async function GET() {
   try {
@@ -27,67 +10,50 @@ export async function GET() {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
-    let orders: OrderItem[];
+    let query = supabase
+      .from('order_items')
+      .select(`
+        *,
+        orders!inner (
+          order_number,
+          user_name,
+          user_email,
+          shipping_address,
+          phone,
+          created_at
+        ),
+        products!inner (
+          name,
+          images,
+          price
+        )
+      `);
     
-    if (user.role === 'admin') {
-      // Admin sees all orders
-      const result = await sql`
-        SELECT 
-          oi.*,
-          o.order_number,
-          o.user_name,
-          o.user_email,
-          o.shipping_address,
-          o.phone,
-          o.created_at as order_date,
-          p.name as product_name,
-          p.images as product_images,
-          p.price as product_price
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        JOIN products p ON oi.product_id = p.id
-        ORDER BY oi.created_at DESC
-      `;
-      orders = result as unknown as OrderItem[];
-    } else {
+    if (user.role !== 'admin') {
       // Seller only sees their own products' orders
-      const result = await sql`
-        SELECT 
-          oi.*,
-          o.order_number,
-          o.user_name,
-          o.user_email,
-          o.shipping_address,
-          o.phone,
-          o.created_at as order_date,
-          p.name as product_name,
-          p.images as product_images,
-          p.price as product_price
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        JOIN products p ON oi.product_id = p.id
-        WHERE oi.seller_id = ${user.id}
-        ORDER BY oi.created_at DESC
-      `;
-      orders = result as unknown as OrderItem[];
+      query = query.eq('seller_id', user.id);
     }
+    
+    const { data: orders, error } = await query.order('created_at', { ascending: false });
+    
+    if (error) throw error;
 
     // Transform the data to match what the frontend expects
-    const transformedOrders = orders.map((order) => ({
+    const transformedOrders = (orders || []).map((order) => ({
       id: order.id,
-      order_number: order.order_number,
-      product_name: order.product_name,
-      product_images: order.product_images || [],
+      order_number: order.orders.order_number,
+      product_name: order.products.name,
+      product_images: order.products.images || [],
       quantity: order.quantity,
       price: order.price,
       status: order.status || 'pending',
       tracking_number: order.tracking_number,
       estimated_delivery: order.estimated_delivery,
-      user_name: order.user_name,
-      user_email: order.user_email,
-      shipping_address: order.shipping_address,
-      phone: order.phone,
-      created_at: order.order_date,
+      user_name: order.orders.user_name,
+      user_email: order.orders.user_email,
+      shipping_address: order.orders.shipping_address,
+      phone: order.orders.phone,
+      created_at: order.orders.created_at,
     }));
 
     return NextResponse.json(transformedOrders);

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
-import { sql } from '@/lib/db';
+import { supabase } from '@/lib/db';
 import { signToken } from '@/lib/auth';
 
 export async function POST(request: NextRequest) {
@@ -16,8 +16,13 @@ export async function POST(request: NextRequest) {
     }
     
     // Check if user exists
-    const existingUser = await sql`SELECT * FROM users WHERE email = ${email}`;
-    if (existingUser.length > 0) {
+    const { data: existingUser, error: checkError } = await supabase
+      .from('users')
+      .select('id')
+      .eq('email', email)
+      .single();
+    
+    if (existingUser) {
       return NextResponse.json(
         { error: 'User already exists' },
         { status: 400 }
@@ -28,13 +33,20 @@ export async function POST(request: NextRequest) {
     const hashedPassword = await bcrypt.hash(password, 10);
     
     // Create user
-    const result = await sql`
-      INSERT INTO users (email, password, name, role)
-      VALUES (${email}, ${hashedPassword}, ${name}, ${role})
-      RETURNING id, email, name, role
-    `;
+    const { data: user, error: insertError } = await supabase
+      .from('users')
+      .insert({
+        email,
+        password: hashedPassword,
+        name,
+        role
+      })
+      .select('id, email, name, role')
+      .single();
     
-    const user = result[0];
+    if (insertError || !user) {
+      throw insertError;
+    }
     
     // Create token
     const token = signToken({
@@ -54,7 +66,7 @@ export async function POST(request: NextRequest) {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',
       sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60, // 7 days
+      maxAge: 7 * 24 * 60 * 60,
       path: '/',
     });
     
